@@ -1,6 +1,6 @@
 {
   "name": "classequiz",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "description": "Activités interactives en direct pour la classe : QCM et 5 nouveaux formats",
   "private": true,
   "scripts": {
@@ -13,6 +13,7 @@
   "dependencies": {
     "express": "^4.21.2",
     "socket.io": "^4.8.1",
-    "qrcode": "^1.5.4"
+    "qrcode": "^1.5.4",
+    "pg": "^8.14.1"
   }
 }

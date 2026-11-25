@@ -44,7 +44,17 @@ const ICONS = ['◆', '●', '▲', '■'];
 const LETTERS = ['A', 'B', 'C', 'D'];
 const app = document.getElementById('app');
 const toastElement = document.getElementById('toast');
-let quizzes = loadQuizzes();
+const localQuizzes = loadQuizzes();
+let quizzes = [];
+let classes = [];
+let historyItems = [];
+let currentReport = null;
+let classDraft = null;
+let selectedQuizId = null;
+let selectedClassId = '';
+let joinRoster = null;
+let joinCode = '';
+let authenticated = null;
 let view = routeView();
 let draft = null;
 let state = null;
@@ -93,7 +103,7 @@ function header(dark = false) {
   ${view === 'join' ? '<a class="btn btn-soft btn-sm" href="/prof" data-go="/prof">Je suis professeur</a>' : view === 'home' ? '<a class="btn btn-primary btn-sm" href="/jouer" data-go="/jouer">Rejoindre</a>' : ''}
   ${view === 'host' || view === 'player' ? `<span class="pill">Partie ${escapeHtml(state?.code || '······')}</span>` : ''}</nav></header></div>`;
 }
-function footer() { return '<footer class="footer shell"><span>ClasseQuiz ✦ Un outil pédagogique indépendant</span><span>Aucun compte élève requis · Version de démonstration</span></footer>'; }
+function footer() { return '<footer class="footer shell"><span>ClasseQuiz ✦ Un outil pédagogique indépendant</span><span>Aucun compte élève requis · Version V3</span></footer>'; }
 function homePage() {
   return `${header()}<main class="shell"><section class="hero"><div>
   ${badge('✦ Faites vibrer votre classe')}
@@ -111,14 +121,66 @@ function homePage() {
   <div class="card feature-card"><div class="feature-icon">📱</div><h3>Connexion instantanée</h3><p>Un code à six chiffres ou un QR code. Aucun compte à créer, aucune application à installer.</p></div>
   <div class="card feature-card"><div class="feature-icon">📊</div><h3>Retours immédiats</h3><p>Visualisez les réponses, expliquez les erreurs fréquentes et identifiez les notions à revoir.</p></div></div></section></main>${footer()}`;
 }
+function dashNav(active = 'library') {
+  const entries = [['library','🧬 Mes quiz'],['classes','👥 Mes classes'],['history','📈 Résultats']];
+  return `<div class="dash-nav">${entries.map(([key,label])=>`<button class="btn ${active === key ? 'btn-primary':'btn-soft'} btn-sm" data-action="nav-${key}">${label}</button>`).join('')}<button class="btn btn-ghost btn-sm" data-action="logout">Déconnexion</button></div>`;
+}
+function loginPage() {
+  return `${header()}<main class="shell join-layout"><div class="card join-card text-center"><div class="join-art">🔒</div><h1 class="mt-2">Espace professeur</h1><p>Entre ton code personnel pour retrouver tes quiz, tes classes et tes résultats.</p>
+  <form id="teacher-login-form" class="stack mt-3"><div class="field"><label for="teacher-code">Code d’accès</label><input id="teacher-code" type="password" inputmode="numeric" pattern="[0-9]{6,12}" minlength="6" maxlength="12" autocomplete="off" required placeholder="••••••"></div>
+  <button class="btn btn-primary btn-lg btn-wide" type="submit">Déverrouiller →</button></form><p class="tiny muted">Les élèves ne saisissent jamais ce code.</p></div></main>`;
+}
 function libraryPage() {
-  return `${header()}<main class="shell page-section"><div class="page-header"><div>${badge('TABLEAU DE BORD')}<h1 class="mt-2">Mes quiz <span style="color:#7260ed">✦</span></h1><p>Organisez vos questions, puis lancez une session quand vous le souhaitez.</p></div>
-  <button class="btn btn-primary" data-action="new-quiz">＋ Nouveau quiz</button></div>
-  <div class="library-grid">${quizzes.map(quiz => `<article class="card quiz-card"><div class="top"><span class="q-icon">${quiz.id === 'demo-nutrition' ? '🌿' : '🧬'}</span><span class="stat-chip">${quiz.questions.length} question${quiz.questions.length > 1 ? 's' : ''}</span></div>
+  return `${header()}<main class="shell page-section">${dashNav('library')}<div class="page-header"><div>${badge('TABLEAU DE BORD')}<h1 class="mt-2">Mes quiz <span style="color:#7260ed">✦</span></h1><p>Bibliothèque synchronisée et sauvegardée en ligne.</p></div><button class="btn btn-primary" data-action="new-quiz">＋ Nouveau quiz</button></div>
+  ${!classes.length?'<div class="tip-banner">👥 Commence par créer une classe dans « Mes classes » pour lancer un quiz nominatif.</div>':''}
+  <div class="library-grid">${quizzes.map(quiz => `<article class="card quiz-card"><div class="top"><span class="q-icon">🧬</span><span class="stat-chip">${quiz.questions.length} question${quiz.questions.length>1?'s':''}</span></div>
   <div><h3>${escapeHtml(quiz.title)}</h3><p class="muted small mb-0">${escapeHtml(quiz.subject || 'Mon quiz')}</p></div>
-  <div class="actions"><button class="btn btn-primary btn-sm" data-action="launch" data-id="${escapeHtml(quiz.id)}">▶ Lancer</button><button class="btn btn-soft btn-sm" data-action="edit-quiz" data-id="${escapeHtml(quiz.id)}">Modifier</button><button class="btn btn-ghost btn-icon" data-action="duplicate-quiz" data-id="${escapeHtml(quiz.id)}" title="Dupliquer" aria-label="Dupliquer">⧉</button><button class="btn btn-danger btn-icon" data-action="delete-quiz" data-id="${escapeHtml(quiz.id)}" title="Supprimer" aria-label="Supprimer">×</button></div>
-  </article>`).join('')}<button class="quiz-empty" data-action="new-quiz"><span class="plus">＋</span><b>Créer un nouveau quiz</b><span class="small mt-1">Lancez-vous en quelques minutes</span></button></div>
-  <div class="tip-banner"><div style="font-size:2rem">💡</div><p><strong>Pour commencer :</strong> lancez le quiz de démonstration, puis ouvrez <b>/jouer</b> sur un autre téléphone ou onglet. Les quiz personnalisés sont enregistrés dans ce navigateur.</p></div></main>${footer()}`;
+  <div class="actions"><button class="btn btn-primary btn-sm" data-action="launch" data-id="${escapeHtml(quiz.id)}">▶ Lancer</button><button class="btn btn-soft btn-sm" data-action="edit-quiz" data-id="${escapeHtml(quiz.id)}">Modifier</button><button class="btn btn-ghost btn-icon" data-action="duplicate-quiz" data-id="${escapeHtml(quiz.id)}" title="Dupliquer" aria-label="Dupliquer">⧉</button><button class="btn btn-danger btn-icon" data-action="delete-quiz" data-id="${escapeHtml(quiz.id)}" title="Supprimer" aria-label="Supprimer">×</button></div></article>`).join('')}
+  <button class="quiz-empty" data-action="new-quiz"><span class="plus">＋</span><b>Créer un nouveau quiz</b></button></div>
+  <div class="tip-banner"><div style="font-size:2rem">💾</div><p><strong>Ancien contenu V2 :</strong> ${localQuizzes.length} quiz disponibles dans ce navigateur. <button class="btn btn-soft btn-sm" data-action="import-local">Importer mes quiz locaux</button><br>Importer ne remplace pas les quiz déjà présents en ligne.</p></div></main>${footer()}`;
+}
+function classesPage() {
+ return `${header()}<main class="shell page-section">${dashNav('classes')}<div class="page-header"><div>${badge('CLASSES')}<h1 class="mt-2">Mes classes</h1><p>Les noms et prénoms sont conservés sur le serveur, jamais dans la page des visiteurs.</p></div><button class="btn btn-primary" data-action="new-class">＋ Ajouter une classe</button></div>
+ <div class="library-grid">${classes.map(c=>`<article class="card quiz-card"><div><h3>${escapeHtml(c.name)}</h3><p class="muted">${c.students.length} élève${c.students.length>1?'s':''}</p></div><div class="actions"><button class="btn btn-primary btn-sm" data-action="edit-class" data-id="${escapeHtml(c.id)}">Modifier la liste</button><button class="btn btn-danger btn-sm" data-action="archive-class" data-id="${escapeHtml(c.id)}">Archiver</button></div></article>`).join('') || '<div class="card"><h3>Aucune classe</h3><p>Crée une classe pour commencer.</p></div>'}</div></main>${footer()}`;
+}
+function classEditorPage() {
+ return `${header()}<main class="shell page-section">${dashNav('classes')}<div class="page-header"><div>${badge('ÉDITEUR DE CLASSE')}<h1 class="mt-2">${classDraft.id?'Modifier la classe':'Nouvelle classe'}</h1></div><button class="btn btn-ghost" data-action="nav-classes">← Mes classes</button></div>
+ <form id="class-form" class="card stack"><div class="field"><label>Nom de la classe</label><input id="class-name" maxlength="80" required value="${escapeHtml(classDraft.name)}" placeholder="Ex. : 4e B"></div>
+ <div class="field"><label>Élèves : une personne par ligne</label><textarea id="class-students" rows="13" placeholder="DUPONT; Marie&#10;MARTIN; Lucas" spellcheck="false">${escapeHtml(classDraft.students.map(s=>`${s.lastName}; ${s.firstName}`).join('\n'))}</textarea><p class="tiny-help">Format obligatoire : <strong>Nom; Prénom</strong>. Jusqu’à 45 élèves. Pour protéger l’historique, les élèves retirés ne sont plus proposés à l’entrée mais leurs anciens résultats restent enregistrés.</p></div>
+ <button type="submit" class="btn btn-primary">✓ Sauvegarder la classe</button></form></main>${footer()}`;
+}
+function launchPage() {
+ const quiz=quizzes.find(q=>q.id===selectedQuizId);
+ return `${header()}<main class="shell page-section">${dashNav('library')}<div class="card stack" style="max-width:650px;margin:32px auto"><h1>Préparer la partie</h1><p><strong>Quiz :</strong> ${escapeHtml(quiz?.title||'')}</p><div class="field"><label for="launch-class">Quelle classe va jouer ?</label><select id="launch-class"><option value="">Choisir une classe…</option>${classes.map(c=>`<option value="${escapeHtml(c.id)}" ${selectedClassId===c.id?'selected':''}>${escapeHtml(c.name)} (${c.students.length} élèves)</option>`).join('')}</select></div>
+ <p class="muted small">Les élèves devront sélectionner leur nom et prénom dans la liste de cette classe pour rejoindre la partie.</p>
+ <button class="btn btn-primary btn-lg" data-action="confirm-launch" ${!classes.some(c=>c.id===selectedClassId&&c.students.length)?'disabled':''}>▶ Créer la partie</button><button class="btn btn-soft" data-action="nav-classes">Gérer les classes</button></div></main>${footer()}`;
+}
+function historyPage() {
+ return `${header()}<main class="shell page-section">${dashNav('history')}<div class="page-header"><div>${badge('STATISTIQUES')}<h1 class="mt-2">Résultats enregistrés</h1><p>Consulte les scores et les réponses de chaque élève, par classe et par session.</p></div></div>
+ <div class="field" style="max-width:420px;margin-bottom:22px"><label>Filtrer par classe</label><select id="history-class"><option value="">Toutes les classes</option>${classes.map(c=>`<option value="${escapeHtml(c.id)}" ${selectedClassId===c.id?'selected':''}>${escapeHtml(c.name)}</option>`).join('')}</select></div>
+ <div class="stack">${historyItems.map(h=>`<div class="card"><div class="flex between center"><div><h3>${escapeHtml(h.quizTitle)}</h3><p class="muted small">${new Date(h.createdAt).toLocaleString('fr-FR')} · ${escapeHtml(h.className||'')} · ${h.participants} élève${h.participants>1?'s':''} · ${h.questionCount} questions · ${h.finishedAt?'Terminé':'Partie interrompue ou en cours'}</p></div><button class="btn btn-primary btn-sm" data-action="view-report" data-id="${escapeHtml(h.id)}">Voir le détail</button></div></div>`).join('')||'<div class="card"><p>Aucune partie enregistrée pour cette classe.</p></div>'}</div></main>${footer()}`;
+}
+function csvSafe(v) {let value=String(v??'');if(/^[=+@\-]/.test(value))value="'"+value;return '"'+value.replace(/"/g,'""')+'"';}
+function exportReport() {
+ if(!currentReport)return;
+ const r=currentReport,lines=[['Classe','Quiz','Date','Nom','Prénom','Numéro question','Type','Question','Réponse','Points','Fraction juste'].join(';')];
+ for(const p of r.participants) for(let i=0;i<r.questions.length;i++){
+   const q=r.questions[i],a=p.answers.find(x=>x.index===i);
+   const value=a?.answer?JSON.stringify(a.answer):'';
+   lines.push([r.className,r.quizTitle,new Date(r.createdAt).toLocaleString('fr-FR'),p.lastName,p.firstName,i+1,q.type,q.type==='fill'?q.question.replace(/\[\[.*?\]\]/g,'____'):q.question,value,a?.points??'',a?.fraction??''].map(csvSafe).join(';'));
+ }
+ const blob=new Blob(['\uFEFF'+lines.join('\r\n')],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');
+ a.href=url;a.download='ClasseQuiz-resultats-'+r.id.slice(0,8)+'.csv';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+function reportPage(){
+ const r=currentReport;if(!r)return `${header()}<main class="shell page-section"><p>Chargement du bilan…</p></main>${footer()}`;
+ const max=r.questions.length;
+ const successRate=p=>{const graded=p.answers.filter(a=>a.fraction!=null);return graded.length?Math.round(100*graded.reduce((sum,a)=>sum+a.fraction,0)/graded.length)+' %':'—';};
+ const average=r.participants.length?Math.round(r.participants.reduce((sum,p)=>sum+p.score,0)/r.participants.length):0;
+ const rows=r.participants.map(p=>`<tr><td>${escapeHtml(p.lastName)}</td><td>${escapeHtml(p.firstName)}</td><td><strong>${p.score}</strong></td><td>${p.answered}/${max}</td><td>${successRate(p)}</td>${r.questions.map((q,i)=>{const answer=p.answers.find(a=>a.index===i);return `<td title="${escapeHtml(answer?.answer?JSON.stringify(answer.answer):'Pas de réponse')}">${answer?`${answer.points} pt${answer.points>1?'s':''}${q.graded===false?' (non noté)':''}`:'—'}</td>`;}).join('')}</tr>`).join('');
+ return `${header()}<main class="shell page-section">${dashNav('history')}<div class="page-header"><div>${badge('DÉTAIL DE LA PARTIE')}<h1 class="mt-2">${escapeHtml(r.quizTitle)}</h1><p>${escapeHtml(r.className)} · ${new Date(r.createdAt).toLocaleString('fr-FR')} · ${r.participants.length} participants</p></div><button class="btn btn-primary" data-action="export-csv">↓ Télécharger le CSV</button></div>
+ <div class="card"><h3>Résultats individuels</h3><p class="muted small">Score moyen de la classe : <strong>${average} points</strong> · Réussite calculée sur les questions notées auxquelles l’élève a répondu.</p><p class="muted small">Les points dépendent de la justesse et de la vitesse. Passe la souris sur une case pour voir la réponse ; le CSV contient le détail complet.</p><div class="report-scroll"><table class="results-table"><thead><tr><th>Nom</th><th>Prénom</th><th>Score</th><th>Réponses</th><th>Réussite</th>${r.questions.map((q,i)=>`<th title="${escapeHtml(q.question)}">Q${i+1}</th>`).join('')}</tr></thead><tbody>${rows||'<tr><td colspan="5">Aucun élève n’a rejoint cette partie.</td></tr>'}</tbody></table></div></div>
+ <div class="card mt-3"><h3>Questions posées</h3>${r.questions.map((q,i)=>`<p class="small"><strong>Q${i+1} :</strong> ${escapeHtml(q.question)} <span class="muted">(${escapeHtml(TYPE_LABELS[q.type]||'QCM')})</span></p>`).join('')}</div></main>${footer()}`;
 }
 function blankQuestion(type = 'choice') {
   const common = { type, question:'', seconds:20, explanation:'', imageUrl:'' };
@@ -159,11 +221,11 @@ function editorPage() {
   <div class="editor-actions"><button class="btn btn-soft" data-action="add-question" ${draft.questions.length >= 35 ? 'disabled' : ''}>＋ Ajouter une question</button><button class="btn btn-primary" data-action="save-quiz">✓ Enregistrer le quiz</button></div></main>${footer()}`;
 }
 function joinPage() {
-  const prefilled = new URLSearchParams(location.search).get('code') || '';
-  return `${header()}<main class="shell join-layout"><div class="card join-card text-center"><div class="join-art">🎯</div><h1 class="mt-2">C’est l’heure de jouer !</h1><p>Entre le code affiché par ton professeur, puis choisis ton pseudo.</p>
-  <form id="join-form" class="stack mt-3"><div class="field"><label for="join-code">Code de la partie</label><input class="pin-input" id="join-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off" placeholder="000000" required value="${escapeHtml(prefilled)}"></div>
-  <div class="field"><label for="join-name">Ton pseudonyme</label><input id="join-name" maxlength="22" minlength="2" placeholder="Ex. : SuperNeurone" autocomplete="off" required></div>
-  <button class="btn btn-primary btn-lg btn-wide" type="submit" ${busy ? 'disabled' : ''}>${busy ? 'Connexion…' : 'Rejoindre la partie →'}</button></form><p class="tiny mt-3 mb-0">Pas de compte à créer. Demande le code au professeur.</p></div></main>`;
+ const prefilled = joinCode || new URLSearchParams(location.search).get('code') || '';
+ return `${header()}<main class="shell join-layout"><div class="card join-card text-center"><div class="join-art">🎯</div><h1 class="mt-2">C’est l’heure de jouer !</h1><p>Entre le code affiché par ton professeur, puis sélectionne ton nom et prénom.</p>
+ <form id="join-code-form" class="stack mt-3"><div class="field"><label for="join-code">Code de la partie</label><input class="pin-input" id="join-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off" placeholder="000000" required value="${escapeHtml(prefilled)}"></div><button class="btn btn-soft btn-wide" type="submit">Voir la liste de ma classe</button></form>
+ ${joinRoster ? `<form id="join-form" class="stack mt-3"><div class="pill">Classe : ${escapeHtml(joinRoster.className)}</div><div class="field"><label for="join-student">Mon nom et prénom</label><select id="join-student" required><option value="">Sélectionne ton nom…</option>${joinRoster.students.map(s=>`<option value="${escapeHtml(s.id)}" ${s.joined?'disabled':''}>${escapeHtml(s.name)}${s.joined?' (déjà connecté)':''}</option>`).join('')}</select></div><button class="btn btn-primary btn-lg btn-wide" type="submit" ${busy?'disabled':''}>Rejoindre la partie →</button></form>`:''}
+ <p class="tiny mt-3 mb-0">Aucun compte élève à créer. Demande ton code de partie au professeur.</p></div></main>`;
 }
 function getJoinUrl() {
   let base = '';
@@ -227,14 +289,14 @@ function hostPage() {
   let content;
   if (g.phase === 'lobby') {
     const url = getJoinUrl();
-    content = `<div class="page-header"><div>${badge('● SALLE D’ATTENTE', 'green')}<h1 class="mt-2">Prêts à jouer ?</h1><p>${escapeHtml(g.title)}</p></div><span class="stat-chip">${g.playerCount} / 45 joueurs</span></div>
+    content = `<div class="page-header"><div>${badge('● SALLE D’ATTENTE', 'green')}<h1 class="mt-2">Prêts à jouer ?</h1><p>${escapeHtml(g.title)} · ${escapeHtml(g.className||'')}</p></div><span class="stat-chip">${g.playerCount} / 45 joueurs</span></div>
     <div class="room-layout"><section class="card text-center"><p class="muted weight-800 mb-0">CODE DE LA PARTIE</p><div class="room-pin">${escapeHtml(g.code)}</div><div class="qr-box"><img src="/api/qr?url=${encodeURIComponent(url)}" alt="QR code permettant de rejoindre la partie"></div>
     <p class="muted small mt-2">Scanne le QR code ou ouvre le lien ci-dessous</p><div class="join-link">${escapeHtml(url)}</div><div class="host-controls" style="justify-content:center"><button class="btn btn-soft btn-sm" data-action="copy-code">Copier le code</button><button class="btn btn-soft btn-sm" data-action="copy-link">Copier le lien</button></div>
     <div class="field text-center mt-3"><label for="base-url">Adresse accessible aux élèves (si besoin)</label><input id="base-url" value="${escapeHtml(url.replace(/\/jouer\?code=.*/, ''))}" placeholder="http://192.168.x.x:3000"><div class="tiny-help">Sur un réseau local, remplace « localhost » par l’adresse IP de ton ordinateur.</div></div></section>
     <aside class="card"><div class="flex between center"><h3 class="mb-0">👥 Participants</h3><span class="stat-chip">${g.playerCount}</span></div><div class="line"></div>${playerChips(g.players)}<div class="line"></div><button class="btn btn-primary btn-lg btn-wide" data-action="advance" ${g.playerCount === 0 ? 'disabled' : ''}>▶ Démarrer la partie</button><p class="tiny muted text-center mt-2 mb-0">Les élèves verront la première question ensemble.</p></aside></div>`;
   } else if (g.phase === 'finished') {
     content = `<div class="page-header"><div>${badge('PARTIE TERMINÉE','green')}<h1 class="mt-2">Bravo à toute la classe ! 🏆</h1><p>${escapeHtml(g.title)}</p></div></div>
-    <div class="room-layout"><section class="card"><h2>Classement final</h2>${rankingHtml(g.ranking)}<div class="host-controls"><button class="btn btn-primary" data-action="replay">↻ Rejouer ce quiz</button><button class="btn btn-soft" data-action="leave">← Mes quiz</button></div></section><aside class="card"><h3>🎉 Résumé de la partie</h3><div class="line"></div><p><strong>${g.playerCount}</strong> élèves ont participé.</p><p><strong>${g.total}</strong> questions ont été proposées.</p><p class="muted small">Les résultats de cette version ne sont pas enregistrés sur le serveur. Une exportation CSV pourra être ajoutée ensuite.</p></aside></div>`;
+    <div class="room-layout"><section class="card"><h2>Classement final</h2>${rankingHtml(g.ranking)}<div class="host-controls"><button class="btn btn-primary" data-action="replay">↻ Rejouer ce quiz</button><button class="btn btn-soft" data-action="leave">← Mes quiz</button></div></section><aside class="card"><h3>🎉 Résumé de la partie</h3><div class="line"></div><p><strong>${g.playerCount}</strong> élèves ont participé.</p><p><strong>${g.total}</strong> questions ont été proposées.</p><p class="muted small">Les réponses et les scores sont enregistrés au fur et à mesure dans la base de données. Consulte l’onglet Résultats.</p></aside></div>`;
   } else {
     const revealed = g.phase === 'review';
     const q = g.question;
@@ -289,11 +351,23 @@ function playerPage() {
 }
 function render() {
   if (!app) return;
-  app.innerHTML = view === 'home' ? homePage() : view === 'library' ? libraryPage() : view === 'editor' && draft ? editorPage() : view === 'join' ? joinPage() : view === 'host' ? hostPage() : view === 'player' ? playerPage() : homePage();
+  if (view !== 'home' && view !== 'join' && view !== 'player' && authenticated !== true) { app.innerHTML = authenticated === null ? `${header()}<main class="shell page-section"><p>Vérification de l’accès professeur…</p></main>` : loginPage(); return; }
+  app.innerHTML = view === 'home' ? homePage() : view === 'library' ? libraryPage() : view === 'editor' && draft ? editorPage() : view === 'classes' ? classesPage() : view === 'class-editor' && classDraft ? classEditorPage() : view === 'launch' ? launchPage() : view === 'history' ? historyPage() : view === 'report' ? reportPage() : view === 'join' ? joinPage() : view === 'host' ? hostPage() : view === 'player' ? playerPage() : homePage();
   document.body.style.background = view === 'player' ? '#17244a' : '#f6f8fe';
 }
 
-function onAction(action, target) {
+async function onAction(action, target) {
+  if (action === 'nav-library') { view='library'; render(); return; }
+  if (action === 'nav-classes') { view='classes'; render(); return; }
+  if (action === 'nav-history') { view='history'; await loadHistory(); render(); return; }
+  if (action === 'logout') { await fetch('/api/auth/logout',{method:'POST'});authenticated=false;clearSession();socket.disconnect();view='library';render();return; }
+  if (action === 'new-class') { classDraft={name:'',students:[]};view='class-editor';render();return; }
+  if (action === 'edit-class') {const c=classes.find(c=>c.id===target.dataset.id);if(!c)return;classDraft=structuredClone(c);view='class-editor';render();return;}
+  if (action === 'archive-class') {if(!confirm('Archiver cette classe ? Les anciens résultats seront conservés.'))return;try{await request('/api/classes/'+encodeURIComponent(target.dataset.id),{method:'DELETE'});await refreshDashboard();view='classes';render();}catch(e){notify(e.message);}return;}
+  if (action === 'confirm-launch') { const q=quizzes.find(q=>q.id===selectedQuizId);if(q&&selectedClassId)createRoom(q,selectedClassId);return;}
+  if (action === 'view-report') {try{currentReport=await request('/api/history/'+encodeURIComponent(target.dataset.id));view='report';render();}catch(e){notify(e.message);}return;}
+  if (action === 'export-csv') return exportReport();
+  if (action === 'import-local') return importLocalQuizzes();
   const id = target.dataset.id;
   const qi = Number(target.dataset.q);
   if (action === 'new-quiz') return newDraft();
@@ -303,15 +377,15 @@ function onAction(action, target) {
   if (action === 'remove-question') { if (draft.questions.length === 1) return notify('Le quiz doit contenir au moins une question.'); draft.questions.splice(qi, 1); render(); return; }
   if (action === 'move-up' || action === 'move-down') { const to = qi + (action === 'move-up' ? -1 : 1); if (to < 0 || to >= draft.questions.length) return; [draft.questions[qi], draft.questions[to]] = [draft.questions[to], draft.questions[qi]]; render(); return; }
   if (action === 'save-quiz') return saveDraft();
-  if (action === 'duplicate-quiz') { const original = quizzes.find(q => q.id === id); if (!original) return; const duplicate = structuredClone(original); duplicate.id = 'quiz-' + cryptoRandom(); duplicate.title += ' (copie)'; quizzes.unshift(duplicate); saveQuizzes(); render(); notify('Quiz dupliqué.'); return; }
-  if (action === 'delete-quiz') { if (!confirm('Supprimer ce quiz de ce navigateur ?')) return; quizzes = quizzes.filter(q => q.id !== id); saveQuizzes(); render(); return; }
-  if (action === 'launch') { const quiz = quizzes.find(q => q.id === id); if (quiz) createRoom(quiz); return; }
+  if (action === 'duplicate-quiz') {const original=quizzes.find(q=>q.id===id);if(!original)return;const duplicate=structuredClone(original);duplicate.id='quiz-'+cryptoRandom();duplicate.title+=' (copie)';try{await request('/api/quizzes/'+duplicate.id,{method:'PUT',body:JSON.stringify(duplicate)});await refreshDashboard();render();notify('Quiz dupliqué ✓');}catch(e){notify(e.message);}return;}
+  if (action === 'delete-quiz') {if(!confirm('Supprimer ce quiz de la bibliothèque en ligne ?'))return;try{await request('/api/quizzes/'+encodeURIComponent(id),{method:'DELETE'});await refreshDashboard();render();}catch(e){notify(e.message);}return;}
+  if (action === 'launch') {selectedQuizId=id;selectedClassId=classes[0]?.id||'';view='launch';render();return;}
   if (action === 'advance') return socket.emit('host:advance', getSession(), handleAck);
   if (action === 'answer') return sendAnswer({ index: Number(target.dataset.index) });
   if (action === 'answer-bool') return sendAnswer({ bool: target.dataset.bool === 'true' });
   if (action === 'copy-code') return copy(state?.code || '');
   if (action === 'copy-link') return copy(getJoinUrl());
-  if (action === 'replay') { const quiz = quizzes.find(q => q.title === state.title); if (quiz) createRoom(quiz); else notify('Ce quiz ne se trouve plus dans la bibliothèque.'); return; }
+  if (action === 'replay') {const quiz=quizzes.find(q=>q.title===state.title);if(quiz){selectedQuizId=quiz.id;view='launch';render();}else notify('Quiz introuvable.');return;}
   if (action === 'leave') { clearSession(); location.href = view === 'host' ? '/prof' : '/jouer'; }
 }
 function validateLocalQuestion(q, i) {
@@ -330,15 +404,13 @@ function validateLocalQuestion(q, i) {
   if (q.imageUrl && !/^https:\/\//i.test(q.imageUrl)) return prefix + 'l’image doit utiliser HTTPS.';
   return '';
 }
-function saveDraft() {
+async function saveDraft() {
   if (!draft.title.trim()) return notify('Il manque le titre du quiz.');
   for (let i = 0; i < draft.questions.length; i++) {
     const error = validateLocalQuestion(draft.questions[i], i);
     if (error) return notify(error);
   }
-  const idx = quizzes.findIndex(q => q.id === draft.id);
-  if (idx < 0) quizzes.unshift(structuredClone(draft)); else quizzes[idx] = structuredClone(draft);
-  saveQuizzes(); view = 'library'; draft = null; render(); scrollTo(0, 0); notify('Quiz enregistré dans ce navigateur ✓');
+  try {await request('/api/quizzes/'+encodeURIComponent(draft.id),{method:'PUT',body:JSON.stringify(draft)});await refreshDashboard();view='library';draft=null;render();scrollTo(0,0);notify('Quiz enregistré en ligne ✓');}catch(e){notify(e.message);}
 }
 function sendAnswer(payload) {
   if (busy) return;
@@ -347,11 +419,11 @@ function sendAnswer(payload) {
   socket.emit('player:answer', payload, res => { busy = false; handleAck(res); });
 }
 function handleAck(res) { if (!res?.ok) notify(res?.error || 'Une erreur est survenue.'); }
-function createRoom(quiz) {
+function createRoom(quiz, classId) {
   if (!socket.connected) return notify('Connexion au serveur impossible. Vérifie ta connexion internet.');
   if (busy) return;
   busy = true;
-  socket.emit('host:create', { quiz }, res => {
+  socket.emit('host:create', { quizId:quiz.id, classId }, res => {
     busy = false;
     if (!res?.ok) return handleAck(res);
     setSession({ role: 'host', code: res.code, token: res.token });
@@ -370,27 +442,58 @@ async function copy(value) {
     notify('Copié dans le presse-papiers ✓');
   } catch { notify('La copie automatique est indisponible. Sélectionne le texte pour le copier.'); }
 }
-function handleForm(ev) {
+async function request(url,options={}) {
+ const res=await fetch(url,{credentials:'same-origin',...options,headers:{...(options.body?{'Content-Type':'application/json'}:{}),...(options.headers||{})}});
+ let data;try{data=await res.json();}catch{throw new Error('Réponse du serveur invalide.');}
+ if(!res.ok) {if(res.status===401&&authenticated){authenticated=false;render();}throw new Error(data.error||'Erreur de connexion.');}
+ return data;
+}
+async function refreshDashboard() {
+ const [q,c]=await Promise.all([request('/api/quizzes'),request('/api/classes')]);quizzes=q;classes=c;
+}
+async function loadHistory(){historyItems=await request('/api/history'+(selectedClassId?'?classId='+encodeURIComponent(selectedClassId):''));}
+async function importLocalQuizzes(){
+ if(!localQuizzes.length)return notify('Aucun quiz local trouvé.');
+ if(!confirm(`Importer ${localQuizzes.length} quiz locaux dans la bibliothèque en ligne ?`))return;
+ let added=0;for(const q of localQuizzes){if(quizzes.some(remote=>remote.id===q.id))continue;try{await request('/api/quizzes/'+encodeURIComponent(q.id),{method:'PUT',body:JSON.stringify(q)});added++;}catch(e){notify(`Import interrompu : ${e.message}`);break;}}
+ await refreshDashboard();render();notify(`${added} quiz importé(s).`);
+}
+function loadRoster(code){
+ if(!/^\d{6}$/.test(code))return notify('Le code doit contenir exactement 6 chiffres.');
+ if(!socket.connected)return notify('Connexion au serveur interrompue.');
+ socket.emit('player:list',{code},res=>{
+   if(!res?.ok)return notify(res?.error||'Partie introuvable.');
+   joinCode=code;joinRoster=res;render();
+ });
+}
+async function handleForm(ev) {
   if (['fill-answer-form','wordwall-answer-form','free-answer-form','slider-answer-form'].includes(ev.target.id)) {
     ev.preventDefault();
     if (ev.target.id === 'fill-answer-form') return sendAnswer({ values: [...ev.target.querySelectorAll('[data-blank]')].map(el => el.value.trim()) });
     if (ev.target.id === 'slider-answer-form') return sendAnswer({ value: Number(ev.target.querySelector('#slider-input')?.value) });
     return sendAnswer({ text: ev.target.querySelector('#text-answer')?.value.trim() || '' });
   }
+  if(ev.target.id==='teacher-login-form') {ev.preventDefault();try{await request('/api/auth/login',{method:'POST',body:JSON.stringify({code:document.getElementById('teacher-code')?.value})});authenticated=true;socket.disconnect().connect();await refreshDashboard();view='library';render();notify('Espace professeur déverrouillé ✓');}catch(e){notify(e.message);}return;}
+  if(ev.target.id==='class-form') {ev.preventDefault();const name=document.getElementById('class-name')?.value.trim(),text=document.getElementById('class-students')?.value||'';
+    const lines=text.split(/\r?\n/).map(x=>x.trim()).filter(Boolean),students=[];
+    for(let i=0;i<lines.length;i++){const parts=lines[i].split(';');if(parts.length!==2||!parts[0].trim()||!parts[1].trim())return notify(`Ligne ${i+1} : utilise Nom; Prénom.`);students.push({lastName:parts[0].trim(),firstName:parts[1].trim()});}
+    try{await request('/api/classes',{method:'PUT',body:JSON.stringify({id:classDraft.id,name,students})});await refreshDashboard();view='classes';classDraft=null;render();notify('Classe enregistrée en ligne ✓');}catch(e){notify(e.message);}return;
+  }
+  if(ev.target.id==='join-code-form') {ev.preventDefault();return loadRoster(document.getElementById('join-code')?.value.trim());}
   if (ev.target.id !== 'join-form') return;
   ev.preventDefault();
-  const code = document.getElementById('join-code')?.value.trim();
-  const name = document.getElementById('join-name')?.value.trim();
-  if (!/^\d{6}$/.test(code)) return notify('Le code doit contenir exactement 6 chiffres.');
-  if (!name || name.length < 2) return notify('Choisis un pseudonyme de 2 caractères minimum.');
+  const code = joinCode;
+  const studentId = document.getElementById('join-student')?.value;
+  if (!/^\d{6}$/.test(code)) return notify('Code invalide.');
+  if (!studentId) return notify('Sélectionne ton nom et prénom.');
   if (!socket.connected) return notify('Le serveur est injoignable. Réessaie dans un instant.');
   if (busy) return;
   busy = true;
   const submit = ev.target.querySelector('button[type=submit]');
   if (submit) { submit.disabled = true; submit.textContent = 'Connexion…'; }
-  socket.emit('player:join', { code, name }, res => {
+  socket.emit('player:join', { code, studentId }, res => {
     busy = false;
-    if (!res?.ok) { if (submit) { submit.disabled = false; submit.textContent = 'Rejoindre la partie →'; } return handleAck(res); }
+    if (!res?.ok) { if (submit) { submit.disabled = false; submit.textContent = 'Rejoindre la partie →'; } loadRoster(code); return handleAck(res); }
     setSession({ role: 'player', code: res.code, token: res.token, name: res.name });
     history.replaceState({}, '', '/jouer?code=' + encodeURIComponent(code));
     view = 'player';
@@ -423,6 +526,8 @@ app.addEventListener('input', ev => {
   handleEditorInput(ev.target);
 });
 app.addEventListener('change', ev => {
+  if (ev.target.id === 'launch-class') {selectedClassId=ev.target.value;render();return;}
+  if (ev.target.id === 'history-class') {selectedClassId=ev.target.value;loadHistory().then(render).catch(e=>notify(e.message));return;}
   if (ev.target.dataset.field === 'type' && draft) {
     const qi = Number(ev.target.dataset.q), old = draft.questions[qi];
     const fresh = blankQuestion(ev.target.value);
@@ -444,6 +549,7 @@ socket.on('game:state', next => {
 });
 socket.on('game:expired', () => { clearSession(); notify('La partie a expiré. Relance une nouvelle partie.'); setTimeout(() => location.href = '/prof', 1500); });
 socket.on('connect', () => {
+  if(location.pathname==='/jouer'&&!getSession()?.token){const code=new URLSearchParams(location.search).get('code');if(code&&!joinRoster)loadRoster(code);}
   const stored = getSession();
   if (!stored || (stored.role === 'host' && location.pathname !== '/prof') || (stored.role === 'player' && location.pathname !== '/jouer')) return;
   if (stored.role === 'host') socket.emit('host:resume', stored, res => { if (!res?.ok) { clearSession(); view = 'library'; state = null; render(); } });
@@ -458,4 +564,9 @@ setInterval(() => {
   if (countdown) countdown.textContent = String(Math.ceil(ms / 1000));
   if (fill) fill.style.width = `${Math.max(0, Math.min(100, 100 * ms / (state.question.seconds * 1000)))}%`;
 }, 170);
-render();
+
+(async()=>{
+ try {const result=await request('/api/auth/me');authenticated=result.authenticated;if(authenticated)await refreshDashboard();}
+ catch(e){authenticated=false;notify('Accès aux données indisponible : '+e.message);}
+ render();
+})();

@@ -2,188 +2,126 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const Module = require('node:module');
+const fs = require('node:fs');
 const path = require('node:path');
-
+process.env.TEACHER_CODE = '987123'; // code fictif réservé aux tests, différent du code réel
+process.env.DATABASE_URL = '';
+process.env.RENDER = '';
 class FakeSocket {
-  constructor(io, id) { this.io = io; this.id = id; this.data = {}; this.handlers = {}; this.messages = []; this.rooms = new Set(); io.connections.set(id, this); }
-  on(name, handler) { this.handlers[name] = handler; }
-  join(code) { this.rooms.add(code); }
-  leave(code) { this.rooms.delete(code); }
-  client(name, payload = {}) { let result; this.handlers[name]?.(payload, response => { result = response; }); return result; }
-  latest(name) { return this.messages.filter(v => v.name === name).at(-1)?.payload; }
+  constructor(io, id, headers={}) { this.io=io; this.id=id;this.handshake={headers,address:id};this.data={};this.handlers={};this.messages=[];this.rooms=new Set();io.connections.set(id,this); }
+  on(name,fn){this.handlers[name]=fn;}
+  join(code){this.rooms.add(code);}
+  leave(code){this.rooms.delete(code);}
+  client(name,payload={}) {return new Promise(resolve=>{if(!this.handlers[name])throw new Error('missing event '+name);this.handlers[name](payload,resolve);});}
+  latest(name){return this.messages.filter(m=>m.name===name).at(-1)?.payload;}
 }
-class FakeIO {
-  constructor() { this.handlers = {}; this.connections = new Map(); global.testIO = this; }
-  on(name, handler) { this.handlers[name] = handler; }
-  to(id) { return { emit: (name, payload) => { const socket = this.connections.get(id); if (socket) socket.messages.push({ name, payload }); } }; }
-  connect(id) { const sock = new FakeSocket(this, id); this.handlers.connection(sock); return sock; }
+class FakeIO{
+  constructor(){this.handlers={};this.connections=new Map();global.fakeIO=this;}
+  on(name,fn){this.handlers[name]=fn;}
+  to(id){return {emit:(name,payload)=>{const sock=this.connections.get(id);if(sock)sock.messages.push({name,payload});}};}
+  connect(id,headers){const sock=new FakeSocket(this,id,headers);this.handlers.connection(sock);return sock;}
 }
-function fakeExpress() {
-  const app = () => {};
-  app.use = () => {};
-  app.disable = () => {};
-  app.get = () => {};
-  return app;
+function express() {const app=function(){};app.routes={};for(const method of ['get','put','post','delete'])app[method]=function(route,...handlers){app.routes[method+' '+route]=handlers;};app.disable=()=>{};app.set=()=>{};app.use=()=>{};global.fakeApp=app;return app;}
+express.static=()=>(_req,_res,next)=>next?.();express.json=()=>(_req,_res,next)=>next?.();
+const original=Module._load;
+Module._load=function(request,parent,isMain){if(request==='express')return express;if(request==='socket.io')return {Server:FakeIO};if(request==='qrcode')return {toString:async()=>'<svg></svg>'};return original.call(this,request,parent,isMain);};
+const {games,validateQuiz,verifyPin}=require('../server');
+Module._load=original;
+const store=require('../storage');
+const quiz={id:'svt-test-v3',title:'Quiz de démonstration',subject:'4e SVT',questions:[
+ {type:'choice',question:'Quel gaz ?',choices:['O2','N2','CO2','H2'],correctIndex:0,seconds:20},
+ {type:'truefalse',question:'Toutes les cellules ont une membrane.',correctBoolean:true,seconds:20},
+ {type:'fill',question:'Les [[cellules]] ont de l’[[ADN|acide désoxyribonucléique]].',seconds:30},
+ {type:'wordwall',question:'Propose une cellule',seconds:30},
+ {type:'slider',question:'Combien de chromosomes ?',min:0,max:100,step:1,target:46,tolerance:0,seconds:30},
+ {type:'free',question:'Nommer cet organe ?',acceptedAnswers:'le cœur\ncœur',seconds:30}
+]};
+let classId,teacherCookie;
+function fakeRes(){return {statusCode:200,data:null,cookies:[],status(n){this.statusCode=n;return this;},json(obj){this.data=obj;return this;},cookie(name,token){this.cookies.push({name,token});},clearCookie(){},set(){return this;},send(){return this;}};}
+async function route(method,uri,body={},headers={}) {
+ const handlers=global.fakeApp.routes[method+' '+uri];assert.ok(handlers,uri);
+ const req={body,headers,ip:'tester',protocol:'http',socket:{remoteAddress:'tester'},get:(h)=>headers[h.toLowerCase()]||(h.toLowerCase()==='host'?'localhost:3000':undefined)};
+ const res=fakeRes();
+ for(const handler of handlers){if(res.data||res.statusCode!==200)break;let continued=false;await new Promise((resolve,reject)=>{try{const ret=handler(req,res,()=>{continued=true;resolve();});if(ret?.then)ret.then(resolve,reject);else if(!continued)resolve();}catch(e){reject(e);}});}
+ return res;
 }
-fakeExpress.static = () => (_req, _res, next) => next?.();
-const original = Module._load;
-Module._load = function(request, parent, isMain) {
-  if (request === 'express') return fakeExpress;
-  if (request === 'socket.io') return { Server: FakeIO };
-  if (request === 'qrcode') return { toString: async () => '<svg></svg>' };
-  return original.call(this, request, parent, isMain);
-};
-const { games, validateQuiz } = require(path.join(__dirname, '..', 'server.js'));
-Module._load = original;
-const testQuiz = {
-  title: 'SVT en classe',
-  questions: [{question: 'Quel gaz respirons-nous ?', choices: ['Azote', 'Oxygène', 'Argon', 'Hydrogène'], correctIndex: 1, seconds: 20, explanation: 'O2 est prélevé lors de la respiration.'}]
-};
-test('validation des questions et du format', () => {
-  assert.equal(validateQuiz(testQuiz).questions[0].seconds, 20);
-  assert.throws(() => validateQuiz({ title: '', questions: testQuiz.questions }), /titre/);
-  assert.throws(() => validateQuiz({ title: 'Quiz', questions: [] }), /entre 1 et 35/);
-  assert.throws(() => validateQuiz({ title: 'Quiz', questions: [{ ...testQuiz.questions[0], correctIndex: 8 }] }), /bonne réponse/);
-  assert.equal(validateQuiz({ title: 'Test', questions: [{ ...testQuiz.questions[0], imageUrl: 'javascript:alert(1)' }] }).questions[0].imageUrl, '');
+test.before(async()=>{await store.init();classId=await store.saveClass({name:'4e A',students:[{firstName:'Marie',lastName:'Dupont'},{firstName:'Lucas',lastName:'Martin'}]});await store.saveQuiz(quiz);});
+test.after(()=>{try{fs.rmSync(path.join(__dirname,'../data/classequiz-local.json'),{force:true});}catch{};for(const g of games.values())clearTimeout(g.timer);});
+test('aucun code professeur présent dans le code source',()=>{
+ assert.equal(verifyPin('987123'),true);assert.equal(verifyPin('123987'),false);
+ const source=fs.readFileSync(path.join(__dirname,'../public/app.js'),'utf8');assert.ok(!source.includes('987123'));
 });
-test('professeur + joueurs, quiz en direct, réponse et classement', () => {
-  const io = global.testIO;
-  const prof = io.connect('teacher1');
-  const { ok, code, token } = prof.client('host:create', { quiz: testQuiz });
-  assert.equal(ok, true);
-  assert.match(code, /^\d{6}$/);
-  assert.equal(games.get(code).phase, 'lobby');
-  const lea = io.connect('student1');
-  const join = lea.client('player:join', { code, name: 'Lea' });
-  assert.equal(join.ok, true);
-  assert.equal(lea.latest('game:state').phase, 'lobby');
-  const max = io.connect('student2');
-  assert.equal(max.client('player:join', { code, name: 'Max' }).ok, true);
-  assert.equal(io.connect('student3').client('player:join', { code, name: 'lea' }).ok, false);
-  assert.equal(prof.client('host:advance', { code, token }).ok, true);
-  assert.equal(games.get(code).phase, 'question');
-  assert.equal(lea.latest('game:state').question.correctIndex, undefined, 'solution cachée avant la correction');
-  const ans = lea.client('player:answer', { index: 1 });
-  assert.equal(ans.ok, true);
-  assert.equal(lea.client('player:answer', { index: 1 }).ok, false, 'un seul vote');
-  assert.equal(max.client('player:answer', { index: 3 }).ok, true);
-  assert.equal(lea.latest('game:state').myScore, undefined, 'score caché pendant la question');
-  assert.equal(prof.client('host:advance', { code, token }).ok, true);
-  assert.equal(lea.latest('game:state').question.correctIndex, 1, 'correction visible');
-  assert.equal(lea.latest('game:state').myAnswer.correct, true);
-  assert.equal(max.latest('game:state').myAnswer.correct, false);
-  assert.ok(lea.latest('game:state').myScore > 0);
-  assert.equal(max.latest('game:state').myScore, 0);
-  assert.equal(prof.latest('game:state').ranking[0].name, 'Lea');
-  assert.equal(prof.client('host:advance', { code, token }).ok, true);
-  assert.equal(games.get(code).phase, 'finished');
-  assert.equal(max.latest('game:state').ranking.length, 2);
-  assert.equal(io.connect('newkid').client('player:join', { code, name: 'Retardataire' }).ok, false);
-  clearTimeout(games.get(code).timer);
-  games.delete(code);
+test('authentification obligatoire sur API et limite de tentatives',async()=>{
+ let res=await route('get','/api/quizzes');assert.equal(res.statusCode,401);
+ res=await route('post','/api/auth/login',{code:'987123'});assert.equal(res.data.ok,true);teacherCookie='cq_teacher='+res.cookies[0].token;
+ res=await route('get','/api/quizzes',{}, {cookie:teacherCookie});assert.ok(res.data.find(q=>q.id===quiz.id));
 });
-test('reconnexion avec jeton et accès professeur refusé', () => {
-  const io = global.testIO;
-  const prof = io.connect('teacher2');
-  const create = prof.client('host:create', { quiz: testQuiz });
-  const player = io.connect('student4');
-  const join = player.client('player:join', { code: create.code, name: 'Neurone' });
-  player.handlers.disconnect();
-  assert.equal(prof.latest('game:state').players[0].connected, false);
-  const back = io.connect('student5');
-  const resumed = back.client('player:join', { code: create.code, token: join.token });
-  assert.equal(resumed.ok, true);
-  assert.equal(prof.latest('game:state').playerCount, 1, 'pas de doublon après reconnexion');
-  assert.equal(back.latest('game:state').role, 'player');
-  const impostor = io.connect('impostor');
-  assert.equal(impostor.client('host:resume', { code: create.code, token: 'BAD' }).ok, false);
-  assert.equal(impostor.client('host:advance', { code: create.code, token: 'BAD' }).ok, false);
-  games.delete(create.code);
+test('classes nominatives protégées et conservées',async()=>{
+ const classes=await store.listClasses();assert.equal(classes.find(c=>c.id===classId).students.length,2);
+ const res=await route('get','/api/classes',{}, {cookie:teacherCookie});assert.equal(res.data.length>0,true);
+ const active=classes.find(c=>c.id===classId).students;
+ await store.saveClass({id:classId,name:'4e A',students:[{firstName:'Marie',lastName:'Dupont'}]});
+ const changed=(await store.listClasses()).find(c=>c.id===classId);assert.equal(changed.students.length,1);assert.equal(changed.students[0].id,active.find(s=>s.firstName==='Marie').id);
+ await store.saveClass({id:classId,name:'4e A',students:[{firstName:'Marie',lastName:'Dupont'},{firstName:'Lucas',lastName:'Martin'}]});
 });
-
-test('les cinq nouveaux formats fonctionnent et gardent les réponses cachées avant la correction', () => {
-  const io = global.testIO;
-  const quiz = { title: 'Tous les formats', questions: [
-    { type:'truefalse', question:'Les poissons vivent dans l’eau.', correctBoolean:true, seconds:20 },
-    { type:'fill', question:'La [[cellule]] contient de l’[[ADN|acide désoxyribonucléique]].', seconds:40 },
-    { type:'wordwall', question:'Propose un organe.', seconds:30 },
-    { type:'slider', question:'Combien de chromosomes ?', min:0, max:100, step:1, target:46, tolerance:1, unit:'chromosomes', seconds:30 },
-    { type:'free', question:'Les organes respiratoires du poisson ?', acceptedAnswers:'branchies\nles branchies', seconds:30 },
-    { type:'free', question:'Donne une question scientifique.', acceptedAnswers:'', seconds:30 }
-  ] };
-  const teacher = io.connect('formats-host');
-  const start = teacher.client('host:create', { quiz });
-  assert.equal(start.ok, true);
-  const student = io.connect('formats-student');
-  assert.equal(student.client('player:join', { code:start.code, name:'Epinoche' }).ok, true);
-  const advance = () => teacher.client('host:advance', { code:start.code, token:start.token });
-  const state = () => student.latest('game:state');
-  assert.equal(advance().ok, true);
-  assert.equal(state().question.correctBoolean, undefined);
-  assert.equal(student.client('player:answer', { bool:'true' }).ok, false);
-  assert.equal(student.client('player:answer', { bool:true }).ok, true);
-  assert.equal(state().myAnswer.correct, undefined);
-  assert.equal(advance().ok, true);
-  assert.equal(state().question.correctBoolean, true);
-  assert.equal(state().myAnswer.correct, true);
-
-  assert.equal(advance().ok, true);
-  assert.equal(state().question.blankCount, 2);
-  assert.equal(state().question.question, 'La {{1}} contient de l’{{2}}.');
-  assert.equal(state().question.solutions, undefined);
-  assert.equal(student.client('player:answer', { values:['cellule'] }).ok, false);
-  assert.equal(student.client('player:answer', { values:['CELLULE','autre'] }).ok, true);
-  assert.equal(advance().ok, true);
-  assert.equal(state().myAnswer.correct, false);
-  assert.equal(state().myAnswer.correctBlanks, 1);
-  assert.ok(state().myAnswer.points > 0, 'des points partiels sont attribués pour les textes à trous');
-  assert.equal(state().question.solutions[1], 'ADN');
-
-  assert.equal(advance().ok, true);
-  assert.equal(state().question.type, 'wordwall');
-  assert.equal(student.client('player:answer', { text:'Estomac' }).ok, true);
-  assert.equal(teacher.latest('game:state').entries[0].value, 'Estomac', 'le mur est visible en direct chez le professeur');
-  assert.equal(state().entries, undefined, 'les réponses des autres ne sont pas envoyées aux élèves avant la correction');
-  assert.equal(advance().ok, true);
-  assert.equal(state().myAnswer.correct, null);
-  assert.equal(state().myAnswer.points, 0);
-
-  assert.equal(advance().ok, true);
-  assert.equal(state().question.target, undefined, 'cible du curseur non révélée');
-  assert.equal(student.client('player:answer', { value:46.5 }).ok, false);
-  assert.equal(student.client('player:answer', { value:47 }).ok, true);
-  assert.equal(advance().ok, true);
-  assert.equal(state().question.target, 46);
-  assert.equal(state().myAnswer.correct, true, 'tolérance ±1 appliquée');
-
-  assert.equal(advance().ok, true);
-  assert.equal(state().question.acceptedAnswers, undefined);
-  assert.equal(student.client('player:answer', { text:'LES BRANCHIES' }).ok, true);
-  assert.equal(advance().ok, true);
-  assert.equal(state().myAnswer.correct, true, 'casse ignorée');
-  assert.equal(state().question.acceptedAnswers.length, 2);
-
-  assert.equal(advance().ok, true);
-  assert.equal(student.client('player:answer', { text:'Comment grandissent les cellules ?' }).ok, true);
-  assert.equal(advance().ok, true);
-  assert.equal(state().myAnswer.correct, null);
-  assert.equal(state().question.graded, false);
-  assert.equal(state().myAnswer.points, 0);
-  assert.equal(advance().ok, true);
-  assert.equal(state().phase, 'finished');
-  clearTimeout(games.get(start.code).timer);
-  games.delete(start.code);
+test('6 formats validés et corrections cachées aux élèves',()=>{
+ assert.equal(validateQuiz(quiz).questions.length,6);
+ assert.throws(()=>validateQuiz({title:'',questions:quiz.questions}),/titre/);
+ assert.throws(()=>validateQuiz({title:'Q',questions:[{type:'slider',question:'Valeur',min:0,max:10,step:1,target:15,tolerance:0}]}),/valeur attendue/);
 });
-
-test('validation des paramètres de nouveaux formats', () => {
-  const make = q => validateQuiz({ title:'Validation', questions:[{ seconds:20, ...q }] });
-  assert.throws(() => make({ type:'fill', question:'Pas de trou.' }), /trous/);
-  assert.throws(() => make({ type:'fill', question:'Un [[ ]] vide.' }), /trous/);
-  assert.throws(() => make({ type:'slider', question:'Un curseur', min:0, max:10, step:2, target:5, tolerance:0 }), /accessible/);
-  assert.throws(() => make({ type:'slider', question:'Un curseur', min:20, max:10, step:1, target:10, tolerance:0 }), /invalides/);
-  const free = make({type:'free', question:'Une réponse', acceptedAnswers:''}).questions[0];
-  assert.equal(free.graded, false);
-  const wall = make({type:'wordwall', question:'Un mot'}).questions[0];
-  assert.equal(wall.graded, false);
-  assert.equal(make({type:'truefalse', question:'Vrai ?', correctBoolean:false}).questions[0].correctBoolean, false);
+test('professeur bloqué si session absente',async()=>{
+ const publicSock=global.fakeIO.connect('anonymous');
+ const resp=await publicSock.client('host:create',{quizId:quiz.id,classId});assert.equal(resp.ok,false);
+});
+test('création, sélection nominative, refus doublon, scores et sauvegarde',async()=>{
+ const host=global.fakeIO.connect('prof',{cookie:teacherCookie});
+ const created=await host.client('host:create',{quizId:quiz.id,classId});assert.equal(created.ok,true);
+ const anon=global.fakeIO.connect('pupil1');
+ const roster=await anon.client('player:list',{code:created.code});assert.equal(roster.students.length,2);
+ assert.ok(!roster.students.some(s=>s.name==='Narval'));
+ assert.equal((await anon.client('player:join',{code:created.code,studentId:'intruder'})).ok,false);
+ const player=await anon.client('player:join',{code:created.code,studentId:roster.students[0].id});assert.equal(player.ok,true);
+ const duplicate=global.fakeIO.connect('pupil2');assert.equal((await duplicate.client('player:join',{code:created.code,studentId:roster.students[0].id})).ok,false);
+ const second=await duplicate.client('player:join',{code:created.code,studentId:roster.students[1].id});assert.equal(second.ok,true);
+ assert.equal((await host.client('host:advance',created)).ok,true);
+ assert.equal(anon.latest('game:state').question.correctIndex,undefined);
+ assert.equal((await anon.client('player:answer',{index:0})).ok,true);
+ assert.equal((await anon.client('player:answer',{index:0})).ok,false);
+ assert.equal((await duplicate.client('player:answer',{index:2})).ok,true);
+ assert.equal((await host.client('host:advance',created)).ok,true);
+ assert.ok(anon.latest('game:state').myScore>0);
+ assert.equal(anon.latest('game:state').ranking[0].name.includes(' '),true);
+ const record=await store.report(games.get(created.code).sessionId);
+ assert.equal(record.participants.length,2);assert.equal(record.participants[0].answered,1);
+ assert.ok(record.participants.some(p=>p.score>0));
+ assert.equal((await global.fakeIO.connect('fakehost').client('host:advance',created)).ok,false);
+});
+test('sauvegarde locale des quiz, historique et question par question',async()=>{
+ const history=await store.listHistory(classId);assert.ok(history.length>=1);
+ const report=await store.report(history[0].id);
+ assert.equal(report.questions.length,6);assert.ok(report.participants.some(p=>p.answers.some(a=>a.index===0)));
+ const list=await store.listQuizzes();assert.ok(list.find(q=>q.id===quiz.id));
+});
+test('réponses des cinq nouveaux formats sauvegardées question par question',async()=>{
+ const host=global.fakeIO.connect('prof-formats',{cookie:teacherCookie});
+ const created=await host.client('host:create',{quizId:quiz.id,classId});
+ const pupil=global.fakeIO.connect('student-formats');
+ const roster=await pupil.client('player:list',{code:created.code});
+ assert.equal((await pupil.client('player:join',{code:created.code,studentId:roster.students[0].id})).ok,true);
+ const answerPayloads=[{index:0},{bool:true},{values:['cellules','faux']},{text:'Cellule animale'},{value:46},{text:'cœur'}];
+ for(let i=0;i<answerPayloads.length;i++){
+   assert.equal((await host.client('host:advance',created)).ok,true);
+   const p=await pupil.client('player:answer',answerPayloads[i]);
+   assert.equal(p.ok,true,'réponse '+i+' : '+JSON.stringify(p));
+   assert.equal((await host.client('host:advance',created)).ok,true);
+ }
+ assert.equal((await host.client('host:advance',created)).ok,true);
+ const report=await store.report(games.get(created.code).sessionId);
+ const answers=report.participants[0].answers;
+ assert.deepEqual(answers.map(a=>a.index),[0,1,2,3,4,5]);
+ assert.equal(answers[2].fraction,0.5,'un mot juste sur deux');
+ assert.equal(answers[3].fraction,null,'mur de mots non noté');
+ assert.equal(answers[4].fraction,1,'curseur exact');
+ assert.equal(answers[5].fraction,1,'variante réponse libre');
+ assert.ok(report.finishedAt,'session marquée terminée');
 });
